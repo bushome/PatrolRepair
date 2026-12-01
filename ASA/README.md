@@ -1,6 +1,6 @@
 # PatrolRepair (ASA)
 
-An [AsaApi](https://github.com/ArkServerApi/AsaApi) plugin for ARK: Survival Ascended servers running Lost
+An [AsaApi](https://github.com/bushome/AsaApi) plugin for ARK: Survival Ascended servers running Lost
 Colony. It reports the state of the city patrols per patrol manager and, after each boot, removes what a
 save load leaves broken, so the managers send out fresh mounted patrols.
 
@@ -118,7 +118,7 @@ git submodule update --init --recursive
 ```
 
 1. Build `extern\AsaApi\AsaApi.sln` (**Release / x64**) so `AsaApi.lib` lands in `extern\AsaApi\out_lib\`,
-   or copy `AsaApi.lib` there from the `Lib` folder of the AsaApi release zip your servers run.
+   or copy `AsaApi.lib` there from the [AsaApi release](https://github.com/bushome/AsaApi/releases).
 2. Open `PatrolRepair.sln`, select **Release / x64**, build.
 
 `fmt` comes from vcpkg through the manifest in `vcpkg.json` (Visual Studio's bundled vcpkg; triplet

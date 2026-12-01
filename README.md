@@ -43,7 +43,7 @@ shows what a clean would remove; `PatrolRepair.Clean confirm` removes it a few p
 
 | Folder | Game | Server API (submodule) |
 |---|---|---|
-| [`ASA`](ASA/README.md) | ARK: Survival Ascended | [AsaApi](https://github.com/ArkServerApi/AsaApi) at `ASA/extern/AsaApi` |
+| [`ASA`](ASA/README.md) | ARK: Survival Ascended | [AsaApi](https://github.com/bushome/AsaApi) at `ASA/extern/AsaApi` |
 
 There is no ASE version: Lost Colony and its patrols only exist on ASA.
 
