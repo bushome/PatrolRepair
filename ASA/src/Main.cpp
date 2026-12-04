@@ -43,6 +43,7 @@
 #include "API/ARK/Ark.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -51,8 +52,10 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "PatrolLogic.h"
@@ -63,6 +66,8 @@
 
 namespace
 {
+	bool g_initialized = false;
+	std::atomic<DWORD> g_game_thread{0};
 	// General.Logging = false silences every line this plugin writes to the API log and the console.
 	bool g_logging_enabled = true;
 
@@ -352,23 +357,95 @@ namespace
 		return nullptr;
 	}
 
-	// Offset of the property if it exists with the expected size (0: any size), otherwise -1 and a note.
-	int OffsetOf(UStruct* owner, const std::string& name, int size, std::string& error, bool prefix = false)
+	std::string FieldKind(FProperty* property)
 	{
-		FProperty* property = FindProperty(owner, name, prefix);
-		if (property == nullptr)
-		{
-			if (error.empty())
-				error = "no " + name;
+		auto* kind = property ? *GetNativePointerField<void**>(property, "FField.ClassPrivate") : nullptr;
+		return kind ? GetNativePointerField<FName*>(kind, "FFieldClass.Name")->ToString().ToString() : std::string{};
+	}
+
+	bool IsObjectReference(FProperty* property, UClass* base)
+	{
+		if (FieldKind(property) != "ObjectProperty" || property->ElementSizeField() != sizeof(UObject*) ||
+		    property->ArrayDimField() != 1)
+			return false;
+		auto* type = *GetNativePointerField<UClass**>(property, "FObjectPropertyBase.PropertyClass");
+		return type && type->IsChildOf(base);
+	}
+
+	FProperty* ArrayElement(FProperty* field)
+	{
+		return *GetNativePointerField<FProperty**>(field, "FArrayProperty.Inner");
+	}
+
+	// Accept only one reflected field occupying the bytes this access needs.
+	int FieldOffset(UStruct* owner, FProperty* field, std::string_view kind, int size)
+	{
+		if (FieldKind(field) != kind || field->ArrayDimField() != 1 || field->ElementSizeField() != size)
 			return -1;
-		}
-		if (size > 0 && property->ElementSizeField() != size)
+		const int offset = field->Offset_InternalField();
+		return offset >= 0 && offset <= owner->PropertiesSizeField() - size ? offset : -1;
+	}
+
+	int OffsetOf(UStruct* owner, const std::string& name, int size, std::string& error, bool prefix = false,
+	             std::string_view kind = "IntProperty")
+	{
+		const int offset = FieldOffset(owner, FindProperty(owner, name, prefix), kind, size);
+		if (offset < 0 && error.empty())
+			error = name + " has a missing or unsupported " + std::string(kind) + " layout";
+		return offset;
+	}
+
+	int BoolOffset(UStruct* owner, const std::string& name, std::string& error)
+	{
+		auto* field = FindProperty(owner, name, false);
+		const int offset = FieldOffset(owner, field, "BoolProperty", 1);
+		if (offset >= 0 && *GetNativePointerField<uint8*>(field, "FBoolProperty.ByteOffset") == 0 &&
+		    *GetNativePointerField<uint8*>(field, "FBoolProperty.FieldMask") == 0xff)
+			return offset;
+		if (error.empty())
+			error = name + " has a missing or unsupported boolean layout";
+		return -1;
+	}
+
+	int ObjectArrayOffset(UStruct* owner, const std::string& name, UClass* base, std::string& error)
+	{
+		auto* field = FindProperty(owner, name, false);
+		const int offset = FieldOffset(owner, field, "ArrayProperty", sizeof(TArray<UObject*>));
+		if (offset >= 0 && IsObjectReference(ArrayElement(field), base))
+			return offset;
+		if (error.empty())
+			error = name + " has a missing or unsupported object array layout";
+		return -1;
+	}
+
+	int StructArrayOffset(UStruct* owner, const std::string& name, UScriptStruct* entry, int& stride,
+	                      std::string& error)
+	{
+		auto* field = FindProperty(owner, name, false);
+		const int offset = FieldOffset(owner, field, "ArrayProperty", sizeof(TArray<uint8>));
+		if (offset >= 0 && entry)
 		{
-			if (error.empty())
-				error = name + " is " + std::to_string(property->ElementSizeField()) + " bytes, expected " + std::to_string(size);
-			return -1;
+			auto* inner = ArrayElement(field);
+			const int size = entry->PropertiesSizeField();
+			if (FieldKind(inner) == "StructProperty" && inner->ArrayDimField() == 1 &&
+			    *GetNativePointerField<UScriptStruct**>(inner, "FStructProperty.Struct") == entry &&
+			    size > 0 && inner->ElementSizeField() >= size)
+			{
+				stride = inner->ElementSizeField();
+				return offset;
+			}
 		}
-		return property->Offset_InternalField();
+		if (error.empty())
+			error = name + " has a missing or unsupported struct array layout";
+		return -1;
+	}
+
+	void CheckReflectionSymbols()
+	{
+		for (const char* name : { "FField.ClassPrivate", "FFieldClass.Name", "FArrayProperty.Inner",
+		     "FObjectPropertyBase.PropertyClass", "FStructProperty.Struct", "FMapProperty.KeyProp",
+		     "FMapProperty.ValueProp", "FBoolProperty.ByteOffset", "FBoolProperty.FieldMask", "FClassProperty.MetaClass" })
+			GetAddress(static_cast<const void*>(nullptr), name);
 	}
 
 	// The first names in a class or struct's property list, for a warning when an expected one is missing.
@@ -400,45 +477,46 @@ namespace
 			layout.groups[i] = OffsetOf(cls, std::string("Num") + kSizes[i] + "Groups", 4, layout.error);
 			layout.max_groups[i] = OffsetOf(cls, std::string("MaxPatrolGroups") + kSizes[i], 4, layout.error);
 		}
-		layout.validated = OffsetOf(cls, "bValidatedNumGroups", 1, layout.error);
+		layout.validated = BoolOffset(cls, "bValidatedNumGroups", layout.error);
 
 		// Optional fields: missing ones are left out of the report.
-		if (FProperty* delay = FindProperty(cls, "InitialDelay", false);
-			delay != nullptr && (delay->ElementSizeField() == 4 || delay->ElementSizeField() == 8))
-		{
-			layout.initial_delay = delay->Offset_InternalField();
+		FProperty* delay = FindProperty(cls, "InitialDelay", false);
+		layout.initial_delay = FieldOffset(cls, delay, "FloatProperty", sizeof(float));
+		if (layout.initial_delay < 0)
+			layout.initial_delay = FieldOffset(cls, delay, "DoubleProperty", sizeof(double));
+		if (layout.initial_delay >= 0)
 			layout.initial_delay_size = delay->ElementSizeField();
-		}
+
 		std::string ignored;
-		layout.patrol_groups = OffsetOf(cls, "PatrolGroups", static_cast<int>(sizeof(TMap<int32, UObject*>)), ignored);
+		auto* groups = FindProperty(cls, "PatrolGroups", false);
+		const int map_offset = FieldOffset(cls, groups, "MapProperty", sizeof(TMap<int32, UObject*>));
+		if (map_offset >= 0)
+		{
+			auto* key = *GetNativePointerField<FProperty**>(groups, "FMapProperty.KeyProp");
+			auto* value = *GetNativePointerField<FProperty**>(groups, "FMapProperty.ValueProp");
+			if (FieldKind(key) == "IntProperty" && key->ElementSizeField() == sizeof(int32) &&
+			    key->ArrayDimField() == 1 && IsObjectReference(value, UObject::StaticClass()))
+				layout.patrol_groups = map_offset;
+		}
 		for (int i = 0; i < 3; ++i)
 		{
-			layout.spawn_points[i] = OffsetOf(cls, std::string("SpawnPoints") + kSizes[i],
-				static_cast<int>(sizeof(TArray<AActor*>)), layout.spawn_error);
-			layout.remaining_points[i] = OffsetOf(cls, std::string("RemainingSpawnPoints") + kSizes[i],
-				static_cast<int>(sizeof(TArray<AActor*>)), layout.spawn_error);
+			layout.spawn_points[i] = ObjectArrayOffset(cls, std::string("SpawnPoints") + kSizes[i],
+				AActor::StaticClass(), layout.spawn_error);
+			layout.remaining_points[i] = ObjectArrayOffset(cls, std::string("RemainingSpawnPoints") + kSizes[i],
+				AActor::StaticClass(), layout.spawn_error);
 		}
-		layout.trying_full = OffsetOf(cls, "bTryingFullIncrease", 1, ignored);
-		layout.patrol_points = OffsetOf(cls, "PatrolPoints", static_cast<int>(sizeof(TArray<AActor*>)), ignored);
-		layout.patrol_initialized = OffsetOf(cls, "bInitilizedPatrolPoints", 1, ignored);
+		layout.trying_full = BoolOffset(cls, "bTryingFullIncrease", ignored);
+		layout.patrol_points = ObjectArrayOffset(cls, "PatrolPoints", AActor::StaticClass(), ignored);
+		layout.patrol_initialized = BoolOffset(cls, "bInitilizedPatrolPoints", ignored);
 
-		layout.saved_groups = OffsetOf(cls, "SavedGroups", static_cast<int>(sizeof(TArray<uint8>)), layout.saved_error);
 		auto* entry = static_cast<UScriptStruct*>(Globals::StaticFindObject(UScriptStruct::StaticClass(), nullptr, kSavedGroupStruct, false));
-		if (entry == nullptr)
+		layout.saved_groups = StructArrayOffset(cls, "SavedGroups", entry, layout.stride, layout.saved_error);
+		if (layout.saved_groups >= 0)
 		{
-			if (layout.saved_error.empty())
-				layout.saved_error = "Struct_PatrolGroupSavedData not found";
-		}
-		else
-		{
-			const int align = std::max<int>(1, entry->MinAlignmentField());
-			layout.stride = (entry->PropertiesSizeField() + align - 1) / align * align;
 			layout.field_id = OffsetOf(entry, "GroupID_", 4, layout.saved_error, true);
 			layout.field_size = OffsetOf(entry, "GroupSize_", 4, layout.saved_error, true);
 			layout.field_members = OffsetOf(entry, "NumMembers_", 4, layout.saved_error, true);
 			layout.field_latent = OffsetOf(entry, "LatentSpawnCount_", 4, layout.saved_error, true);
-			if (layout.saved_error.empty() && layout.stride <= 0)
-				layout.saved_error = "Struct_PatrolGroupSavedData has size 0";
 		}
 
 		if (!layout.error.empty())
@@ -473,15 +551,15 @@ namespace
 		layout.size = OffsetOf(cls, "GroupSize", 4, layout.error);
 		layout.num_members = OffsetOf(cls, "NumMembers", 4, layout.error);
 		layout.latent = OffsetOf(cls, "LatentSpawnCount", 4, layout.error);
-		layout.members = OffsetOf(cls, "GroupMembers", static_cast<int>(sizeof(TArray<APrimalDinoCharacter*>)), layout.error);
-		if (FProperty* nav = FindProperty(cls, "LastTimeUpdatedNavigationTargetPoint", false);
-			nav != nullptr && (nav->ElementSizeField() == 4 || nav->ElementSizeField() == 8))
-		{
-			layout.nav = nav->Offset_InternalField();
+		layout.members = ObjectArrayOffset(cls, "GroupMembers", APrimalDinoCharacter::StaticClass(), layout.error);
+		FProperty* nav = FindProperty(cls, "LastTimeUpdatedNavigationTargetPoint", false);
+		layout.nav = FieldOffset(cls, nav, "FloatProperty", sizeof(float));
+		if (layout.nav < 0)
+			layout.nav = FieldOffset(cls, nav, "DoubleProperty", sizeof(double));
+		if (layout.nav >= 0)
 			layout.nav_size = nav->ElementSizeField();
-		}
 		std::string ignored;
-		layout.path = OffsetOf(cls, "bDidGeneratePath", 1, ignored);
+		layout.path = BoolOffset(cls, "bDidGeneratePath", ignored);
 		if (!layout.error.empty())
 		{
 			const std::string name = AsaApi::IApiUtils::GetClassBlueprint(cls).ToString();
@@ -744,22 +822,13 @@ namespace
 		if (found != g_connection_layouts.end())
 			return found->second;
 		ConnectionLayout layout;
-		layout.connections = OffsetOf(cls, "Connections", static_cast<int>(sizeof(TArray<uint8>)), layout.error);
 		auto* entry = static_cast<UScriptStruct*>(Globals::StaticFindObject(UScriptStruct::StaticClass(), nullptr,
 			L"/Script/ShooterGame.PatrolPointConnection", false));
-		if (entry == nullptr)
+		layout.connections = StructArrayOffset(cls, "Connections", entry, layout.stride, layout.error);
+		if (layout.connections >= 0)
 		{
-			if (layout.error.empty())
-				layout.error = "PatrolPointConnection not found";
-		}
-		else
-		{
-			const int align = (std::max<int>)(1, entry->MinAlignmentField());
-			layout.stride = (entry->PropertiesSizeField() + align - 1) / align * align;
 			layout.occupied = OffsetOf(entry, "OccupiedByGroupID", 4, layout.error);
 			layout.path_size = OffsetOf(entry, "PathSize", 4, layout.error);
-			if (layout.error.empty() && layout.stride <= 0)
-				layout.error = "PatrolPointConnection has size 0";
 		}
 		if (!layout.error.empty())
 			PluginLog()->warn("Patrol point connections of {} not readable: {}", cls->NameField().ToString().ToString(), layout.error);
@@ -927,7 +996,16 @@ namespace
 		ContainerLayout layout;
 		static const char* const kSizes[3] = { "Small", "Medium", "Large" };
 		for (int i = 0; i < 3; ++i)
-			layout.offset[i] = OffsetOf(cls, std::string("NPCSpawnEntriesGroup") + kSizes[i], static_cast<int>(sizeof(UClass*)), layout.error);
+		{
+			const std::string name = std::string("NPCSpawnEntriesGroup") + kSizes[i];
+			auto* field = FindProperty(cls, name, false);
+			const int offset = FieldOffset(cls, field, "ClassProperty", sizeof(UClass*));
+			auto* type = offset >= 0 ? *GetNativePointerField<UClass**>(field, "FClassProperty.MetaClass") : nullptr;
+			if (type && type->IsChildOf(UNPCSpawnEntriesContainer::StaticClass()))
+				layout.offset[i] = offset;
+			else if (layout.error.empty())
+				layout.error = name + " has a missing or unsupported class reference";
+		}
 		if (!layout.error.empty())
 			PluginLog()->warn("Patrol spawn entries of {} not readable: {}", cls->NameField().ToString().ToString(), layout.error);
 		return g_container_layouts.emplace(cls, layout).first->second;
@@ -1056,6 +1134,11 @@ namespace
 		TSubclassOf<UNPCSpawnEntriesContainer>* container_arg, UE::Math::TVector<double>* at,
 		UE::Math::TRotator<double>* rotation, int volume_index, int group_id)
 	{
+		if (g_game_thread.load(std::memory_order_relaxed) != GetCurrentThreadId())
+		{
+			ANPCZoneManager_SpawnPatrolGroup_original(manager, container_arg, at, rotation, volume_index, group_id);
+			return;
+		}
 		UClass* container = container_arg != nullptr ? container_arg->uClass : nullptr;
 		int before = 0;
 		const bool readable = manager != nullptr && manager->IsValidLowLevel();
@@ -1356,13 +1439,15 @@ namespace
 				++g_skipped;
 				continue;
 			}
-			creature->Destroy(false, true);
-			++g_removed;
+			if (creature->Destroy(false, true))
+				++g_removed;
+			else
+				++g_skipped;
 			--budget;
 		}
 		if (g_queue_next >= g_queue.size())
 		{
-			PluginLog()->info("Clean finished: removed {} creature(s), {} skipped (gone, ridden or relinked since the scan)",
+			PluginLog()->info("Clean finished: removed {} creature(s), {} skipped (unavailable, relinked or not destroyed)",
 				g_removed, g_skipped);
 			g_queue.clear();
 			g_queue_next = 0;
@@ -1878,7 +1963,10 @@ namespace
 // Called by AsaApi when the plugin is loaded.
 extern "C" __declspec(dllexport) void Plugin_Init()
 {
+	if (g_initialized)
+		return;
 	Log::Get().Init(PROJECT_NAME);
+	CheckReflectionSymbols();
 	PluginLog()->info("PatrolRepair loaded (built {} {})", __DATE__, __TIME__);
 
 	std::string error;
@@ -1899,12 +1987,17 @@ extern "C" __declspec(dllexport) void Plugin_Init()
 		&ANPCZoneManager_SpawnPatrolGroup_original);
 	if (!g_spawn_hooked)
 		PluginLog()->warn("Could not hook {}; SpawnPatrolGroup trace and spawn entries restore off", kSpawnPatrolGroupFunc);
+	g_game_thread.store(GetCurrentThreadId());
+	g_initialized = true;
 }
 
 // Called by AsaApi when the plugin is unloaded.
 extern "C" __declspec(dllexport) void Plugin_Unload()
 {
-	if (g_spawn_hooked)
+	if (!std::exchange(g_initialized, false))
+		return;
+	g_game_thread.store(0);
+	if (std::exchange(g_spawn_hooked, false))
 		AsaApi::GetHooks().DisableHook(kSpawnPatrolGroupFunc, &Hook_ANPCZoneManager_SpawnPatrolGroup);
 	AsaApi::GetCommands().RemoveOnTimerCallback(kTimerId);
 	AsaApi::GetCommands().RemoveConsoleCommand(kCmdReport);
