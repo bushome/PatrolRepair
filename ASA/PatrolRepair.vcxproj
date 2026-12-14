@@ -11,6 +11,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\PatrolLogic.h" />
+    <ClInclude Include="src\PluginGuards.h" />
   </ItemGroup>
   <ItemGroup>
     <None Include="vcpkg.json" />

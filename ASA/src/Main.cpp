@@ -59,6 +59,7 @@
 #include <vector>
 
 #include "PatrolLogic.h"
+#include "PluginGuards.h"
 
 #ifndef PROJECT_NAME
 #define PROJECT_NAME "PatrolRepair"
@@ -1960,6 +1961,32 @@ namespace
 	}
 } // namespace
 
+namespace
+{
+	// Everything registered with the API (PluginGuards.h). Destroying it removes the commands and
+	// the timer, then disables the hook. g_spawn_hooked mirrors the hook guard.
+	struct Registrations
+	{
+		PluginGuards::HookGuard spawn_hook;
+		std::vector<PluginGuards::Registration> commands; // console/RCON commands and the timer
+	};
+	std::unique_ptr<Registrations> g_registrations; // created in Plugin_Init, destroyed in Plugin_Unload
+
+	// Installs a hook the plugin can run without: returns an empty guard if SetHook fails.
+	template <class Detour, class Original>
+	PluginGuards::HookGuard TryHook(const char* name, Detour detour, Original** original)
+	{
+		try
+		{
+			return PluginGuards::HookGuard(name, detour, original);
+		}
+		catch (const std::exception&)
+		{
+			return {};
+		}
+	}
+} // namespace
+
 // Called by AsaApi when the plugin is loaded.
 extern "C" __declspec(dllexport) void Plugin_Init()
 {
@@ -1973,18 +2000,21 @@ extern "C" __declspec(dllexport) void Plugin_Init()
 	if (!ReloadSettings(error))
 		PluginLog()->error("Config not loaded: {}; fix config.json and run {}", error, kCmdReload);
 
-	AsaApi::GetCommands().AddConsoleCommand(kCmdReport, &ConsoleReport);
-	AsaApi::GetCommands().AddConsoleCommand(kCmdClean, &ConsoleClean);
-	AsaApi::GetCommands().AddConsoleCommand(kCmdReload, &ConsoleReload);
-	AsaApi::GetCommands().AddConsoleCommand(kCmdForceReset, &ConsoleForceReset);
-	AsaApi::GetCommands().AddRconCommand(kCmdReport, &RconReport);
-	AsaApi::GetCommands().AddRconCommand(kCmdClean, &RconClean);
-	AsaApi::GetCommands().AddRconCommand(kCmdReload, &RconReload);
-	AsaApi::GetCommands().AddRconCommand(kCmdForceReset, &RconForceReset);
-	AsaApi::GetCommands().AddOnTimerCallback(kTimerId, &SafeTimer);
+	g_registrations = std::make_unique<Registrations>();
+	auto& commands = g_registrations->commands;
+	commands.push_back(PluginGuards::ConsoleCommand(kCmdReport, &ConsoleReport));
+	commands.push_back(PluginGuards::ConsoleCommand(kCmdClean, &ConsoleClean));
+	commands.push_back(PluginGuards::ConsoleCommand(kCmdReload, &ConsoleReload));
+	commands.push_back(PluginGuards::ConsoleCommand(kCmdForceReset, &ConsoleForceReset));
+	commands.push_back(PluginGuards::RconCommand(kCmdReport, &RconReport));
+	commands.push_back(PluginGuards::RconCommand(kCmdClean, &RconClean));
+	commands.push_back(PluginGuards::RconCommand(kCmdReload, &RconReload));
+	commands.push_back(PluginGuards::RconCommand(kCmdForceReset, &RconForceReset));
+	commands.push_back(PluginGuards::TimerCallback(kTimerId, &SafeTimer));
 
-	g_spawn_hooked = AsaApi::GetHooks().SetHook(kSpawnPatrolGroupFunc, &Hook_ANPCZoneManager_SpawnPatrolGroup,
+	g_registrations->spawn_hook = TryHook(kSpawnPatrolGroupFunc, &Hook_ANPCZoneManager_SpawnPatrolGroup,
 		&ANPCZoneManager_SpawnPatrolGroup_original);
+	g_spawn_hooked = g_registrations->spawn_hook.Installed();
 	if (!g_spawn_hooked)
 		PluginLog()->warn("Could not hook {}; SpawnPatrolGroup trace and spawn entries restore off", kSpawnPatrolGroupFunc);
 	g_game_thread.store(GetCurrentThreadId());
@@ -1997,15 +2027,6 @@ extern "C" __declspec(dllexport) void Plugin_Unload()
 	if (!std::exchange(g_initialized, false))
 		return;
 	g_game_thread.store(0);
-	if (std::exchange(g_spawn_hooked, false))
-		AsaApi::GetHooks().DisableHook(kSpawnPatrolGroupFunc, &Hook_ANPCZoneManager_SpawnPatrolGroup);
-	AsaApi::GetCommands().RemoveOnTimerCallback(kTimerId);
-	AsaApi::GetCommands().RemoveConsoleCommand(kCmdReport);
-	AsaApi::GetCommands().RemoveConsoleCommand(kCmdClean);
-	AsaApi::GetCommands().RemoveConsoleCommand(kCmdReload);
-	AsaApi::GetCommands().RemoveConsoleCommand(kCmdForceReset);
-	AsaApi::GetCommands().RemoveRconCommand(kCmdReport);
-	AsaApi::GetCommands().RemoveRconCommand(kCmdClean);
-	AsaApi::GetCommands().RemoveRconCommand(kCmdReload);
-	AsaApi::GetCommands().RemoveRconCommand(kCmdForceReset);
+	g_registrations.reset(); // removes the commands and the timer, then disables the hook
+	g_spawn_hooked = false;
 }
