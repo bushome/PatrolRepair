@@ -1,7 +1,7 @@
 {
   "FullName": "Patrol Repair",
   "Description": "Reports Lost Colony city patrols, resets patrol managers whose linked count went negative, and after each boot removes riders and mounts a save load left unpaired so the patrols respawn",
-  "Version": 1.1,
+  "Version": 1.3,
   "MinApiVersion": 2.11,
   "Dependencies": []
 }
