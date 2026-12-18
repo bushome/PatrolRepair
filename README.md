@@ -102,6 +102,14 @@ when the counts are rebuilt at `BeginPlay`.
 **Workaround:** PatrolRepair's `Spawning.DissolveOrphanGroups` (see above) calls the manager's own
 `OnGroupDissolved` for those groups; with it, patrols came back on a loaded 98.6 save and across a restart.
 
+## ASA 1.3 release
+
+[Download ASA v1.3](https://github.com/bushome/PatrolRepair/releases/tag/v1.3) — rebuilt against [AsaApi 3.0](https://github.com/bushome/AsaApi/releases/tag/v3.0). The published ASA ZIP matches the local package by SHA-256; its DLL reports file version `1.3.0.0`, product version `1.3`, and the bundled `PluginInfo.json` reports `1.3`.
+
+- Coordinated ASA build/version update; no new plugin gameplay features are introduced by the version bump. Existing configs and databases should be retained.
+- AsaApi's fork release is 3.0, but the plugin-facing API compatibility value remains 2.11. The plugin's existing minimum API requirement has not been raised by this version bump.
+- Package integrity/version validation is not a substitute for individual live-server regression testing of the rebuilt plugin.
+
 ## Development
 
 Developed with AI assistance (Claude Opus 5.5 and Codex GPT 6.2 Sol). Every change was reviewed and tested on a dedicated test server
