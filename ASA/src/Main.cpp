@@ -118,9 +118,40 @@ namespace
 		std::string mount_class;  // filled for attach parents, to name mounts outside MountPathContains
 	};
 
+	// Something remembered per class. The game can unload a class nobody uses and put another one at its address, so the
+	// weak pointer decides whether an entry still belongs to the class asked for.
+	template <typename Value>
+	class ClassCache
+	{
+	public:
+		const Value* Find(UClass* cls)
+		{
+			const auto found = entries_.find(cls);
+			return found != entries_.end() && found->second.cls.Get() == cls ? &found->second.value : nullptr;
+		}
+
+		const Value& Store(UClass* cls, Value value)
+		{
+			Entry& entry = entries_[cls];
+			entry.cls = GetWeakReference(cls);
+			entry.value = std::move(value);
+			return entry.value;
+		}
+
+		void Clear() { entries_.clear(); }
+
+	private:
+		struct Entry
+		{
+			TWeakObjectPtr<UClass> cls;
+			Value value{};
+		};
+		std::unordered_map<UClass*, Entry> entries_;
+	};
+
 	Settings g_settings;
 	bool g_settings_loaded = false;
-	std::unordered_map<UClass*, ClassKind> g_kinds;
+	ClassCache<ClassKind> g_kinds;
 
 	// Scan in progress.
 	bool g_scan_running = false;
@@ -191,9 +222,8 @@ namespace
 
 	ClassKind KindOf(UClass* cls)
 	{
-		const auto found = g_kinds.find(cls);
-		if (found != g_kinds.end())
-			return found->second;
+		if (const ClassKind* known = g_kinds.Find(cls))
+			return *known;
 
 		ClassKind kind;
 		int depth = 0;
@@ -205,7 +235,7 @@ namespace
 		if (!kind.rider)
 			kind.mount = ContainsNoCase(AsaApi::IApiUtils::GetClassBlueprint(cls).ToString(), g_settings.mount_path) ||
 				EndsWithNoCase(cls->NameField().ToString().ToString(), g_settings.mount_suffix);
-		g_kinds.emplace(cls, kind);
+		g_kinds.Store(cls, kind);
 		return kind;
 	}
 
@@ -292,22 +322,21 @@ namespace
 
 	// Patrol managers: classes deriving from NPCZoneManager whose own class name contains "Patrol"
 	// (NPCZoneManager_Patrols_C). bIsPatrolManager is a bitfield, so the class name is used instead.
-	std::unordered_map<UClass*, bool> g_patrol_manager_classes;
+	ClassCache<bool> g_patrol_manager_classes;
 
 	bool IsPatrolManager(AActor* actor)
 	{
 		UClass* cls = actor->ClassField();
 		if (cls == nullptr)
 			return false;
-		const auto found = g_patrol_manager_classes.find(cls);
-		if (found != g_patrol_manager_classes.end())
-			return found->second;
+		if (const bool* known = g_patrol_manager_classes.Find(cls))
+			return *known;
 		bool is_zone = false;
 		int depth = 0;
 		for (UStruct* current = cls; current != nullptr && depth < 32 && !is_zone; current = current->SuperStructField(), ++depth)
 			is_zone = current->NameField().ToString().ToString() == "NPCZoneManager";
 		const bool is_patrol = is_zone && ContainsNoCase(cls->NameField().ToString().ToString(), "Patrol");
-		g_patrol_manager_classes.emplace(cls, is_patrol);
+		g_patrol_manager_classes.Store(cls, is_patrol);
 		return is_patrol;
 	}
 
@@ -333,7 +362,7 @@ namespace
 		int patrol_points = -1;                    // PatrolPoints
 		int patrol_initialized = -1;               // bInitilizedPatrolPoints (sic)
 	};
-	std::unordered_map<UClass*, PatrolLayout> g_patrol_layouts;
+	ClassCache<PatrolLayout> g_patrol_layouts;
 
 	const wchar_t* const kSavedGroupStruct =
 		L"/Game/LostColony/CoreBlueprints/Patrols/Structs/Struct_PatrolGroupSavedData.Struct_PatrolGroupSavedData";
@@ -472,9 +501,8 @@ namespace
 
 	const PatrolLayout& LayoutOf(UClass* cls)
 	{
-		const auto found = g_patrol_layouts.find(cls);
-		if (found != g_patrol_layouts.end())
-			return found->second;
+		if (const PatrolLayout* known = g_patrol_layouts.Find(cls))
+			return *known;
 
 		PatrolLayout layout;
 		static const char* const kSizes[3] = { "Small", "Medium", "Large" };
@@ -531,7 +559,7 @@ namespace
 			PluginLog()->warn("Saved patrol groups of {} not readable: {}", cls->NameField().ToString().ToString(), layout.saved_error);
 		if (!layout.spawn_error.empty())
 			PluginLog()->warn("Patrol spawn points of {} not readable: {}", cls->NameField().ToString().ToString(), layout.spawn_error);
-		return g_patrol_layouts.emplace(cls, layout).first->second;
+		return g_patrol_layouts.Store(cls, layout);
 	}
 
 	// Blueprint fields of a patrol group object class (PatrolGroupManager_C), found by name like the
@@ -544,13 +572,12 @@ namespace
 		int nav_size = 0;
 		int path = -1;      // bDidGeneratePath (optional)
 	};
-	std::unordered_map<UClass*, GroupLayout> g_group_layouts;
+	ClassCache<GroupLayout> g_group_layouts;
 
 	const GroupLayout& GroupLayoutOf(UClass* cls)
 	{
-		const auto found = g_group_layouts.find(cls);
-		if (found != g_group_layouts.end())
-			return found->second;
+		if (const GroupLayout* known = g_group_layouts.Find(cls))
+			return *known;
 
 		GroupLayout layout;
 		layout.id = OffsetOf(cls, "GroupId", 4, layout.error);
@@ -573,7 +600,7 @@ namespace
 			PluginLog()->warn("Patrol group objects of {} not readable: {}. Its properties: {}", name, layout.error,
 				PropertyNames(cls, 80));
 		}
-		return g_group_layouts.emplace(cls, layout).first->second;
+		return g_group_layouts.Store(cls, layout);
 	}
 
 	double NetworkTime()
@@ -820,13 +847,12 @@ namespace
 		int occupied = -1;     // OccupiedByGroupID
 		int path_size = -1;    // PathSize
 	};
-	std::unordered_map<UClass*, ConnectionLayout> g_connection_layouts;
+	ClassCache<ConnectionLayout> g_connection_layouts;
 
 	const ConnectionLayout& ConnectionLayoutOf(UClass* cls)
 	{
-		const auto found = g_connection_layouts.find(cls);
-		if (found != g_connection_layouts.end())
-			return found->second;
+		if (const ConnectionLayout* known = g_connection_layouts.Find(cls))
+			return *known;
 		ConnectionLayout layout;
 		auto* entry = static_cast<UScriptStruct*>(Globals::StaticFindObject(UScriptStruct::StaticClass(), nullptr,
 			L"/Script/ShooterGame.PatrolPointConnection", false));
@@ -838,7 +864,7 @@ namespace
 		}
 		if (!layout.error.empty())
 			PluginLog()->warn("Patrol point connections of {} not readable: {}", cls->NameField().ToString().ToString(), layout.error);
-		return g_connection_layouts.emplace(cls, layout).first->second;
+		return g_connection_layouts.Store(cls, layout);
 	}
 
 	// The manager's patrol points and who occupies their connections. FindNearestPatrolPoint takes the
@@ -992,13 +1018,12 @@ namespace
 		std::string error;
 		int offset[3] = { -1, -1, -1 };
 	};
-	std::unordered_map<UClass*, ContainerLayout> g_container_layouts;
+	ClassCache<ContainerLayout> g_container_layouts;
 
 	const ContainerLayout& ContainerLayoutOf(UClass* cls)
 	{
-		const auto found = g_container_layouts.find(cls);
-		if (found != g_container_layouts.end())
-			return found->second;
+		if (const ContainerLayout* known = g_container_layouts.Find(cls))
+			return *known;
 		ContainerLayout layout;
 		static const char* const kSizes[3] = { "Small", "Medium", "Large" };
 		for (int i = 0; i < 3; ++i)
@@ -1014,7 +1039,7 @@ namespace
 		}
 		if (!layout.error.empty())
 			PluginLog()->warn("Patrol spawn entries of {} not readable: {}", cls->NameField().ToString().ToString(), layout.error);
-		return g_container_layouts.emplace(cls, layout).first->second;
+		return g_container_layouts.Store(cls, layout);
 	}
 
 	UClass*& ContainerAt(UObject* object, int offset)
@@ -1257,7 +1282,7 @@ namespace
 			g_settings = std::move(settings);
 			g_settings_loaded = true;
 			g_seconds_to_auto = g_settings.auto_clean_minutes * 60;  // first automatic clean one interval from now
-			g_kinds.clear(); // the family or path may have changed
+			g_kinds.Clear(); // the family or path may have changed
 			return true;
 		}
 		catch (const std::exception& exception)
