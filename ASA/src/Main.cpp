@@ -159,6 +159,11 @@ namespace
 	size_t g_removed = 0;
 	size_t g_skipped = 0;
 	bool g_auto_scan = false;            // the running scan was started by AutoCleanMinutes
+	bool g_scan_after_clean = false;     // a clean removed creatures: scan once more, for groups it left empty
+	enum class BootTask { None, Scan, Clean };
+	BootTask g_boot_task = BootTask::None;  // the running scan is this one; tried again if it fails
+	int g_boot_failures[3] = {};            // per BootTask
+	constexpr int kBootAttempts = 3;
 	int g_seconds_to_auto = 0;
 	int g_seconds_since_load = 0;
 	bool g_boot_clean_done = false;
@@ -1141,10 +1146,25 @@ namespace
 			return;
 		}
 		UClass* container = container_arg != nullptr ? container_arg->uClass : nullptr;
+		// Nothing may be thrown out of this hook: after a game update a field can be missing.
 		int before = 0;
-		const bool readable = manager != nullptr && manager->IsValidLowLevel();
-		if (readable)
-			before = manager->NumNPCSpawnedField();
+		bool readable = false;
+		bool traced = false;
+		try
+		{
+			readable = manager != nullptr && manager->IsValidLowLevel();
+			if (readable)
+			{
+				before = manager->NumNPCSpawnedField();
+				traced = true;
+			}
+		}
+		catch (...)
+		{
+			static bool logged = false;
+			if (!std::exchange(logged, true))
+				PluginLog()->warn("SpawnPatrolGroup trace off: a patrol manager field is missing in this game version");
+		}
 		bool restored = false;
 		if (readable && container_arg != nullptr && container == nullptr && g_settings.restore_spawn_entries)
 		{
@@ -1161,9 +1181,10 @@ namespace
 			{
 				PluginLog()->warn("Spawn entries restore failed: {}", error.what());
 			}
+			catch (...) {}
 		}
 		std::string checks;
-		if (readable)
+		if (traced)
 		{
 			try
 			{
@@ -1173,9 +1194,10 @@ namespace
 			{
 				checks = std::string("checks not read: ") + error.what();
 			}
+			catch (...) {}
 		}
 		ANPCZoneManager_SpawnPatrolGroup_original(manager, container_arg, at, rotation, volume_index, group_id);
-		if (!readable)
+		if (!traced)
 			return;
 		try
 		{
@@ -1201,6 +1223,7 @@ namespace
 		{
 			PluginLog()->warn("SpawnPatrolGroup trace failed: {}", error.what());
 		}
+		catch (...) {}
 	}
 
 	// ------------------------------------------------------------------------------------------
@@ -1251,6 +1274,7 @@ namespace
 	void StartScan()
 	{
 		g_scan_running = true;
+		g_boot_task = BootTask::None;
 		g_scan_level = 0;
 		g_scan_actor = 0;
 		g_scan_started = Clock::now();
@@ -1452,6 +1476,7 @@ namespace
 				g_removed, g_skipped);
 			g_queue.clear();
 			g_queue_next = 0;
+			g_scan_after_clean = g_removed > 0 && g_settings.dissolve_orphan_groups;
 		}
 	}
 
@@ -1597,6 +1622,7 @@ namespace
 			if (queued > 0)
 				PluginLog()->info("Auto clean: queued {} creature(s)", queued);
 		}
+		g_boot_task = BootTask::None; // finished, nothing to try again
 	}
 
 	void StepScan()
@@ -1664,6 +1690,14 @@ namespace
 				StepScan();
 			if (!g_queue.empty())
 				DrainQueue();
+			// A group whose last creatures the clean removed is empty only now, and still holds its manager's slot.
+			// Report only, so this never starts another clean.
+			if (g_scan_after_clean && !g_scan_running && g_queue.empty())
+			{
+				g_scan_after_clean = false;
+				PluginLog()->info("Scan after clean");
+				StartScan();
+			}
 			// Once after load: every load breaks the patrols again.
 			if (!g_boot_clean_done && g_settings.clean_after_boot_minutes > 0 &&
 				++g_seconds_since_load >= g_settings.clean_after_boot_minutes * 60 && !g_scan_running && g_queue.empty())
@@ -1672,6 +1706,7 @@ namespace
 				PluginLog()->info("Clean after boot: scanning");
 				StartScan();
 				g_auto_scan = true;
+				g_boot_task = BootTask::Clean;
 			}
 			// Once after load, report only: lets DissolveOrphanGroups free the slots early.
 			if (!g_boot_scan_done && g_settings.scan_after_boot_minutes > 0)
@@ -1681,6 +1716,7 @@ namespace
 					g_boot_scan_done = true;
 					PluginLog()->info("Scan after boot");
 					StartScan();
+					g_boot_task = BootTask::Scan;
 				}
 			}
 			if (g_settings.auto_clean_minutes > 0 && --g_seconds_to_auto <= 0)
@@ -1696,6 +1732,21 @@ namespace
 		catch (const std::exception& exception)
 		{
 			PluginLog()->error("Scan failed: {}", exception.what());
+			// The boot scan and clean run only once per load: try again a minute later instead of leaving the city broken.
+			if (const BootTask task = std::exchange(g_boot_task, BootTask::None); task != BootTask::None && ++g_boot_failures[static_cast<int>(task)] < kBootAttempts)
+			{
+				PluginLog()->info("Trying again in a minute");
+				if (task == BootTask::Clean)
+				{
+					g_boot_clean_done = false;
+					g_seconds_since_load = (g_settings.clean_after_boot_minutes - 1) * 60;
+				}
+				else
+				{
+					g_boot_scan_done = false;
+					g_seconds_since_load_scan = (g_settings.scan_after_boot_minutes - 1) * 60;
+				}
+			}
 			g_scan_running = false;
 			g_auto_scan = false;
 			g_queue.clear();
@@ -1765,6 +1816,7 @@ namespace
 				return "No clean is running.";
 			const size_t left = g_queue.size() - g_queue_next;
 			PluginLog()->info("Clean cancelled: removed {}, {} skipped, {} left", g_removed, g_skipped, left);
+			g_scan_after_clean = g_removed > 0 && g_settings.dissolve_orphan_groups;
 			g_queue.clear();
 			g_queue_next = 0;
 			return "Clean cancelled; " + std::to_string(g_removed) + " removed, " + std::to_string(left) + " left alone.";

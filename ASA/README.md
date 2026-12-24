@@ -80,7 +80,9 @@ save load leaves broken, so the managers send out fresh mounted patrols.
 7. `PatrolRepair.Clean confirm` queues the plan and removes `RemovalsPerTick` creatures per second. Each one
    is checked again just before: one that died, changed manager, got onto a mount or got a rider since the
    scan is left alone. `CleanAfterBootMinutes` runs one scan and clean that long after load;
-   `AutoCleanMinutes` runs them on an interval.
+   `AutoCleanMinutes` runs them on an interval. After a clean that removed something, one more report-only scan
+   runs, because groups whose last creatures were removed still hold their slots (`Spawning.DissolveOrphanGroups`).
+   If a scan or clean after boot fails, it is tried again a minute later, up to three attempts each.
 
 Measured on a fresh save: before a restart, 388 mounted pairs and almost every mount ridden; after one
 restart, with a player in the city, 95 pairs, about 280 empty mounts, about 1,200 riders on foot mostly
