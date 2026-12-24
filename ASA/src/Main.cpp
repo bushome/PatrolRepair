@@ -154,6 +154,8 @@ namespace
 	ClassCache<ClassKind> g_kinds;
 
 	// Scan in progress.
+	bool g_check_spawn_points = false;     // this scan includes the spawn point tests (see StartScan)
+	bool g_last_checked_spawn_points = false; // ...and so did the last finished one
 	bool g_scan_running = false;
 	size_t g_scan_level = 0;
 	int32 g_scan_actor = 0;
@@ -704,7 +706,7 @@ namespace
 		if (const double last = manager->LastManuallySpawnedTimeField(); last != 0.0)
 			info.since_try = NetworkTime() - last;
 		info.spawn_read = true;
-		if (!info.has_groups)
+		if (!info.has_groups || !g_check_spawn_points)
 			return;
 
 		UWorld* world = World();
@@ -1296,9 +1298,12 @@ namespace
 	// Scan
 	// ------------------------------------------------------------------------------------------
 
-	void StartScan()
+	// check_spawn_points: also run the spawn point tests. They only show in the verbose report and cost three distance
+	// checks and an overlap test per point, so other scans leave them out.
+	void StartScan(bool check_spawn_points = false)
 	{
 		g_scan_running = true;
+		g_check_spawn_points = check_spawn_points;
 		g_boot_task = BootTask::None;
 		g_scan_level = 0;
 		g_scan_actor = 0;
@@ -1561,6 +1566,7 @@ namespace
 		g_last_seconds = std::chrono::duration<double>(g_last_finished - g_scan_started).count();
 		g_have_report = true;
 		g_last_managers.swap(g_managers);
+		g_last_checked_spawn_points = g_check_spawn_points;
 		g_last_sightings.swap(g_sightings);
 
 		// A negative linked count stops a patrol manager from sending out patrols; set it back to 0.
@@ -1806,7 +1812,7 @@ namespace
 				if (g_logging_enabled)
 					PluginLog()->info("Patrol scan details ({:.1f} s):\n{}{}\n{}\n{}\n{}\n{}", g_last_seconds,
 						FormatReport(g_last_report, g_last_managers, (std::numeric_limits<int>::max)()), g_last_links,
-						FormatSavedGroups(g_last_managers), FormatGroupObjects(g_last_managers), FormatSpawnChecks(g_last_managers),
+						FormatSavedGroups(g_last_managers), FormatGroupObjects(g_last_managers), FormatSpawnChecks(g_last_managers, g_last_checked_spawn_points),
 						FormatPatrolPoints(g_last_managers));
 			}
 			else
@@ -1817,7 +1823,7 @@ namespace
 			out << "No patrol scan yet.\n";
 		}
 		out << "Started a new scan. Run " << kCmdReport << (verbose ? " verbose" : "") << " again in a few seconds.";
-		StartScan();
+		StartScan(verbose);
 		return out.str();
 	}
 

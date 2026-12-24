@@ -323,6 +323,7 @@ static void TestReport()
 		"\n      * 10 0 0: fails players, structures"
 		"\n        20 0 0: usable") != std::string::npos);
 	CHECK(spawn_text.find("medium") == std::string::npos);
+	CHECK(FormatSpawnChecks(spawn_info, false).find("not checked by this scan") != std::string::npos);
 	CHECK(FormatSpawnChecks({}) == "Patrol spawn points of sizes below cap (* = still in the remaining list, the only ones tried): none");
 
 	// Patrol points and who occupies their connections.

@@ -41,7 +41,8 @@ save load leaves broken, so the managers send out fresh mounted patrols.
      size. Every spawn point of that size is put through the tests the game makes before it uses one: the
      game's own player, tame and structure distance checks, and no creature within 500 (small), 800
      (medium) or 1200 (large) units. Points marked `*` are still in the manager's remaining list; only
-     those are tried until the list is empty. The manager line adds `spawn points S/M/L a/b/c`.
+     those are tried until the list is empty. Only a scan started by `Report verbose` makes these tests, so after
+     a boot or automatic scan the section is filled in the second time you run it. The manager line adds `spawn points S/M/L a/b/c`.
    - A `Patrol points` section lists each manager's patrol points: how many of their connections a new
      group of each size could start on (`free S/M/L`), and which group ids occupy the rest, each marked as
      a group object in memory, a saved group, both, or `unknown`. A new group starts only at a patrol point

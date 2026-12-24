@@ -462,9 +462,11 @@ namespace PatrolRepair
 
 	// Log section: for each patrol manager below its cap on a size, the spawn points of that size and which
 	// of FindSpawnPoint's tests each one fails. Only points still in RemainingSpawnPoints are tried; the
-	// list is refilled from all points only once it is empty.
-	inline std::string FormatSpawnChecks(const std::map<uint64_t, ManagerInfo>& info)
+	// list is refilled from all points only once it is empty. `checked` is false when the scan left the tests out.
+	inline std::string FormatSpawnChecks(const std::map<uint64_t, ManagerInfo>& info, bool checked = true)
 	{
+		if (!checked)
+			return "Patrol spawn points of sizes below cap: not checked by this scan. The verbose report started one that does; run it again.";
 		static const char* const names[3] = { "small", "medium", "large" };
 		std::vector<const ManagerInfo*> list;
 		for (const auto& [key, manager] : info)

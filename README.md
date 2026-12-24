@@ -110,6 +110,7 @@ when the counts are rebuilt at `BeginPlay`.
 - A scan or clean after the start that fails is tried again.
 - A patrol field the game no longer has turns off the trace instead of stopping the server.
 - Classes the game has unloaded are looked up again.
+- Spawn points are only tested for `PatrolRepair.Report verbose`, so the other scans do less work.
 
 ## Development
 
