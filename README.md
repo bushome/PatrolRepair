@@ -102,13 +102,14 @@ when the counts are rebuilt at `BeginPlay`.
 **Workaround:** PatrolRepair's `Spawning.DissolveOrphanGroups` (see above) calls the manager's own
 `OnGroupDissolved` for those groups; with it, patrols came back on a loaded 98.6 save and across a restart.
 
-## ASA 1.3 release
+## Version 1.4
 
-[Download ASA v1.3](https://github.com/bushome/PatrolRepair/releases/tag/v1.3) — rebuilt against [AsaApi 3.0](https://github.com/bushome/AsaApi/releases/tag/v3.0). The published ASA ZIP matches the local package by SHA-256; its DLL reports file version `1.3.0.0`, product version `1.3`, and the bundled `PluginInfo.json` reports `1.3`.
+[Download](https://github.com/bushome/PatrolRepair/releases/tag/v1.4). ASA. Existing configs and databases keep working.
 
-- Coordinated ASA build/version update; no new plugin gameplay features are introduced by the version bump. Existing configs and databases should be retained.
-- AsaApi's fork release is 3.0, but the plugin-facing API compatibility value remains 2.11. The plugin's existing minimum API requirement has not been raised by this version bump.
-- Package integrity/version validation is not a substitute for individual live-server regression testing of the rebuilt plugin.
+- One more scan follows the clean after a start, so groups emptied by it free their patrol slots right away.
+- A scan or clean after the start that fails is tried again.
+- A patrol field the game no longer has turns off the trace instead of stopping the server.
+- Classes the game has unloaded are looked up again.
 
 ## Development
 
